@@ -1,0 +1,55 @@
+# ============================================================
+# Multi-Agent Supply Chain Optimization System
+# Requirements File
+# ============================================================
+
+# --- Core Data Science ---
+numpy>=1.24.0
+pandas>=2.0.0
+scikit-learn>=1.3.0
+scipy>=1.11.0
+
+# --- Deep Learning (CPU-only PyTorch) ---
+# Install separately with the CPU-only wheel to avoid pulling in CUDA bloat:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.1.0
+
+# --- Graph Neural Networks (PyTorch Geometric) ---
+# After installing torch above, run:
+#   pip install torch-geometric
+# Optional C++ extensions (NOT required — pure-Python mode works fine on CPU):
+#   pip install torch-scatter torch-sparse -f https://data.pyg.org/whl/torch-2.1.0+cpu.html
+torch-geometric>=2.4.0
+
+# --- Graph Construction ---
+networkx>=3.2.0
+
+# --- Reinforcement Learning ---
+gymnasium>=0.29.0              # OpenAI Gym successor (drop-in compatible)
+stable-baselines3>=2.2.0       # PPO + other RL algorithms on CPU
+shimmy>=1.3.0                  # gym/gymnasium compatibility shim for SB3
+
+# --- Discrete-Event Simulation ---
+simpy>=4.1.1                   # SimPy What-If scenario engine
+
+# --- MLOps / Experiment Tracking ---
+mlflow>=2.10.0
+
+# --- API Layer ---
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+pydantic>=2.0.0
+
+# --- Streamlit Dashboard ---
+streamlit>=1.32.0
+plotly>=5.20.0
+
+# --- Utilities ---
+python-dotenv>=1.0.0
+PyYAML>=6.0.1
+tqdm>=4.66.0
+
+# --- Testing ---
+pytest>=8.0.0
+pytest-cov>=4.1.0
+httpx>=0.27.0          # async test client for FastAPI

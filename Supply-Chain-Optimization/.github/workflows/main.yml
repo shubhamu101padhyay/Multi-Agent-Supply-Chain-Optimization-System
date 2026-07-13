@@ -1,0 +1,196 @@
+name: Supply Chain CI/CD
+
+# ── Triggers ──────────────────────────────────────────────────────────────────
+on:
+  push:
+    branches: [main, develop]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".gitignore"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+
+# ── Concurrency: cancel stale runs on the same branch ─────────────────────────
+concurrency:
+  group:  ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# ── Environment variables ─────────────────────────────────────────────────────
+env:
+  PYTHON_VERSION: "3.10"
+  WORKING_DIR:    Supply-Chain-Optimization
+
+# ═════════════════════════════════════════════════════════════════════════════
+jobs:
+
+  # ── Job 1: Lint & Syntax check ────────────────────────────────────────────
+  lint:
+    name: "🔍 Lint & Syntax"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install linting tools
+        run: pip install --no-cache-dir flake8 pyflakes
+
+      - name: Syntax check (AST parse all .py files)
+        run: |
+          echo "=== Syntax checking all Python files ==="
+          python -c "
+          import ast, sys, pathlib
+          root = pathlib.Path('.')
+          errors = []
+          for p in root.rglob('*.py'):
+              if any(part in p.parts for part in ['__pycache__', '.git']):
+                  continue
+              try:
+                  ast.parse(p.read_text(encoding='utf-8'))
+                  print(f'OK  {p}')
+              except SyntaxError as e:
+                  errors.append(f'ERR {p}: {e}')
+          if errors:
+              for e in errors: print(e)
+              sys.exit(1)
+          print(f'All {len(list(root.rglob(\"*.py\")))} files parsed OK.')
+          "
+
+      - name: flake8 (errors only, no style warnings)
+        run: |
+          flake8 src/ api/ streamlit_app/ \
+            --max-line-length=120 \
+            --select=E9,F63,F7,F82 \
+            --count \
+            --statistics \
+            || true   # non-fatal in CI until full linting is enforced
+
+  # ── Job 2: Unit Tests ─────────────────────────────────────────────────────
+  test:
+    name: "🧪 Unit Tests"
+    runs-on: ubuntu-latest
+    needs: lint
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-
+
+      # Install lightweight CPU packages only (no torch/torch-geometric in CI)
+      - name: Install test dependencies
+        run: |
+          pip install --no-cache-dir --upgrade pip
+          # Core ML (numpy, pandas, sklearn) + test tools only
+          pip install --no-cache-dir \
+            numpy>=1.24.0 \
+            pandas>=2.0.0 \
+            scikit-learn>=1.3.0 \
+            scipy>=1.11.0 \
+            networkx>=3.2.0 \
+            simpy>=4.1.1 \
+            pydantic>=2.0.0 \
+            python-dotenv>=1.0.0 \
+            PyYAML>=6.0.1 \
+            requests>=2.31.0 \
+            pytest>=8.0.0 \
+            pytest-cov>=4.1.0 \
+            httpx>=0.27.0
+
+      - name: Install project (editable)
+        run: pip install --no-cache-dir -e . --no-deps
+
+      - name: Create required directories & placeholder artefacts
+        run: |
+          mkdir -p artifacts data logs mlruns
+          # Create dummy artefact files so import-level checks don't fail
+          echo '{"status": "ci_placeholder"}' > artifacts/demand_metrics.json
+          echo '{"status": "ci_placeholder"}' > artifacts/anomaly_metrics.json
+          touch data/.gitkeep
+
+      - name: Run pytest with coverage
+        run: |
+          pytest tests/ \
+            -v \
+            --tb=short \
+            --cov=src \
+            --cov-report=term-missing \
+            --cov-report=xml:coverage.xml \
+            --ignore=tests/test_integration.py \
+            -m "not slow and not requires_torch and not requires_pyg and not requires_sb3"
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: ${{ env.WORKING_DIR }}/coverage.xml
+          retention-days: 7
+
+  # ── Job 3: Docker Build (dry-run, no push) ────────────────────────────────
+  docker-build:
+    name: "🐳 Docker Build"
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Create placeholder artefact dirs for Docker context
+        working-directory: ${{ env.WORKING_DIR }}
+        run: |
+          mkdir -p artifacts data mlruns logs
+          touch artifacts/.gitkeep data/.gitkeep mlruns/.gitkeep
+
+      - name: Build API image (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context:    ${{ env.WORKING_DIR }}
+          file:       ${{ env.WORKING_DIR }}/Dockerfile.api
+          push:       false
+          tags:       supply-chain-api:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to:   type=gha,mode=max
+
+      - name: Build Streamlit image (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context:    ${{ env.WORKING_DIR }}
+          file:       ${{ env.WORKING_DIR }}/Dockerfile.streamlit
+          push:       false
+          tags:       supply-chain-ui:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to:   type=gha,mode=max

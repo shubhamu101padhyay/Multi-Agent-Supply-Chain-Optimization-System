@@ -1,0 +1,125 @@
+# ============================================================
+# Supply Chain Optimization — Docker Compose Orchestration
+# ============================================================
+# Services:
+#   api       — FastAPI backend  (port 8000)
+#   streamlit — Streamlit UI     (port 8501)
+#   mlflow    — MLflow Tracking  (port 5000)
+#
+# Usage:
+#   docker compose up --build          # start all services
+#   docker compose up api              # start only the API
+#   docker compose down -v             # stop & remove volumes
+#
+# Shared volumes:
+#   artifacts/  — model artefacts read by the API and written by training
+#   mlruns/     — MLflow run database shared by training + tracking server
+#   data/       — raw DataCo CSV files (bind-mounted read-only)
+# ============================================================
+
+services:
+
+  # ── FastAPI Backend ──────────────────────────────────────────────────
+  api:
+    build:
+      context:    .
+      dockerfile: Dockerfile.api
+    image: supply-chain-api:latest
+    container_name: supply_chain_api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      # Persistent artefacts (models, numpy arrays, JSON metrics)
+      - artifacts:/app/artifacts
+      # MLflow run database (shared with the mlflow service)
+      - mlruns:/app/mlruns
+      # Raw data (read-only — training scripts need the CSVs)
+      - ./data:/app/data:ro
+      # Live-reload src/ during development (comment out in production)
+      - ./src:/app/src:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout:  10s
+      retries:  5
+      start_period: 20s
+    networks:
+      - supply_chain_net
+
+  # ── Streamlit Dashboard ──────────────────────────────────────────────
+  streamlit:
+    build:
+      context:    .
+      dockerfile: Dockerfile.streamlit
+    image: supply-chain-ui:latest
+    container_name: supply_chain_ui
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+    environment:
+      - API_URL=http://api:8000
+      - PYTHONUNBUFFERED=1
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      interval: 30s
+      timeout:  10s
+      retries:  5
+      start_period: 30s
+    networks:
+      - supply_chain_net
+
+  # ── MLflow Tracking Server ───────────────────────────────────────────
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.12.2
+    container_name: supply_chain_mlflow
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlruns:/mlflow/mlruns
+      - artifacts:/mlflow/artifacts
+    command: >
+      mlflow server
+        --backend-store-uri /mlflow/mlruns
+        --default-artifact-root /mlflow/artifacts
+        --host 0.0.0.0
+        --port 5000
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout:  10s
+      retries:  5
+      start_period: 15s
+    networks:
+      - supply_chain_net
+
+# ── Named volumes ────────────────────────────────────────────────────────
+volumes:
+  artifacts:
+    driver: local
+    driver_opts:
+      type:   none
+      o:      bind
+      device: ./artifacts
+
+  mlruns:
+    driver: local
+    driver_opts:
+      type:   none
+      o:      bind
+      device: ./mlruns
+
+# ── Internal network ─────────────────────────────────────────────────────
+networks:
+  supply_chain_net:
+    driver: bridge
